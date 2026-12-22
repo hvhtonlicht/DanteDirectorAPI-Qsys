@@ -1,3 +1,15 @@
+# Dante Director Routing Lab (community development)
+
+**Current standalone Q-SYS plugin:** [DanteDirectorRouting.qplug](./DanteDirectorRouting.qplug) (v0.5.0.0, experimental).
+
+**Start here:** [Complete project handoff, version history, installation, control pins, known issues and testing status](./HANDOFF.md).
+
+Other notes: [v0.5 auto reconnect](./AUTORECONNECT-v0.5.md) · [v0.4 preset persistence](./PERSISTENCE-v0.4.md) · [v0.3 presets and Reverse](./PRESETS-v0.3.md).
+
+The instructions below are retained from the **original upstream `.quc` component** and are **not** the installation instructions for the new standalone `.qplug`.
+
+---
+
 ##Steps
 
 1. clone this repo
