@@ -2,7 +2,7 @@
 -- Based on Patrick Gilligan's DanteDirectorAPI-Qsys (MIT; see repository LICENSE).
 PluginInfo = {
   Name = "Dante~Director Routing Lab",
-  Version = "0.3.0.0", BuildVersion = "0.3.0.0",
+  Version = "0.3.1.0", BuildVersion = "0.3.1.0",
   Id = "aa8a1d49-c2ec-471c-a1c7-1b9a5662f1ab",
   Author = "Community", Description = "Dante Director routing, six-slot presets and reverse routing editor"
 }
@@ -40,7 +40,7 @@ function GetControlLayout()
   local function button(n,t,x,y,w)
     l[n]={PrettyName=n,Style="Button",ButtonStyle="Trigger",Legend=t,Position={x,y},Size={w,32}}
   end
-  label("DIRECTOR ROUTING LAB   /   v0.3",16,8,610)
+  label("DIRECTOR ROUTING LAB   /   v0.3.1",16,8,610)
   field("APIKey","API key (private design only)",16,34,430)
   button("Connect","Connect",460,56,144)
   field("Domain","Domain / site",16,94,430,"ComboBox")
@@ -62,7 +62,7 @@ function GetControlLayout()
   button("Recall","Apply working list",16,564,588)
   field("Feedback","Operation feedback",16,612,588)
   -- PresetRoutes and SlotNData hold JSON and deliberately have no visible controls.
-  label("SIX PRESET SLOTS / STORE clears editor; REVERSE builds a new clear-only list",16,672,600)
+  label("SIX PRESET SLOTS / STORE keeps editor; CLEAR manually; REVERSE builds unsubscribe routes",16,672,600)
   for i=1,6 do
     local y=697+(i-1)*76
     field("Slot"..i.."Name","Slot "..i.." name",16,y,255)
@@ -386,9 +386,8 @@ if Controls then
     C["Slot"..i.."Data"].String=data
     slots[i]=decodeSlot(data)
     local count=#routes
-    clearWorking()
     status(i,"Stored "..count.." routes: "..n.." (save the Q-SYS design)")
-    msg("Slot "..i.." saved; working list cleared for next preset")
+    msg("Slot "..i.." saved; working list retained. Use Clear editor when ready.")
   end
   local function reverseSlot(i)
     if not guard() then return end
