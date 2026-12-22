@@ -2,9 +2,9 @@
 -- Based on Patrick Gilligan's DanteDirectorAPI-Qsys (MIT; see repository LICENSE).
 PluginInfo = {
   Name = "Dante~Director Routing Lab",
-  Version = "0.4.0.0", BuildVersion = "0.4.0.0",
+  Version = "0.5.0.0", BuildVersion = "0.5.0.0",
   Id = "aa8a1d49-c2ec-471c-a1c7-1b9a5662f1ab",
-  Author = "Community", Description = "Dante Director routing with six persistent preset slots"
+  Author = "Community", Description = "Dante Director routing with presets and automatic reconnect"
 }
 function GetColor() return {31,95,110} end
 function GetPrettyName() return "Dante Director Routing Lab" end
@@ -12,16 +12,17 @@ function GetProperties() return {} end
 -- Use embedded Text Edit controls to retain preset names and payloads in the
 -- Q-SYS design state (rather than runtime Lua tables or hidden display controls).
 -- Storage 1-6: slot names; 7-12: corresponding JSON routing lists.
+-- Storage 13: preferred domain ID; 14: restricted API key (design state, not encryption).
 function GetComponents(props)
   return {{
     Name = "PresetStorage",
     Type = "custom_controls",
-    Properties = { type_1 = 13, count_1 = 12 }
+    Properties = { type_1 = 13, count_1 = 14 }
   }}
 end
 function GetControls()
   local c = {}
-  for _, n in ipairs({"APIKey","Domain","TXDevice","TXChannel","RXDevice","RXChannel","Feedback","Current","PresetName","PresetRoutes","RouteList","RouteToRemove"}) do
+  for _, n in ipairs({"APIKey","Domain","TXDevice","TXChannel","RXDevice","RXChannel","Feedback","ConnectionStatus","Current","PresetName","PresetRoutes","RouteList","RouteToRemove"}) do
     c[#c+1]={Name=n,ControlType="Text",Count=1,UserPin=false}
   end
   for _, n in ipairs({"Connect","Discover","Subscribe","Unsubscribe","AddRoute","AddClear","RemoveRoute","ClearWorking","Recall"}) do
@@ -50,7 +51,7 @@ function GetControlLayout()
   local function button(n,t,x,y,w)
     l[n]={PrettyName=n,Style="Button",ButtonStyle="Trigger",Legend=t,Position={x,y},Size={w,32}}
   end
-  label("DIRECTOR ROUTING LAB   /   v0.4",16,8,610)
+  label("DIRECTOR ROUTING LAB   /   v0.5",16,8,610)
   field("APIKey","API key (private design only)",16,34,430)
   button("Connect","Connect",460,56,144)
   field("Domain","Domain / site",16,94,430,"ComboBox")
@@ -71,6 +72,7 @@ function GetControlLayout()
   button("ClearWorking","Clear editor",510,458,94)
   button("Recall","Apply working list",16,564,588)
   field("Feedback","Operation feedback",16,612,588)
+  field("ConnectionStatus","Connection / auto-reconnect status",16,1163,588)
   -- PresetRoutes and SlotNData hold JSON and deliberately have no visible controls.
   label("SIX PRESET SLOTS / STORE clears editor; REVERSE builds a new clear-only list",16,672,600)
   for i=1,6 do
@@ -91,12 +93,32 @@ if Controls then
   local routes={}
   local slots={}
   local persistent = {}
-  for i=1,12 do
+  for i=1,14 do
     persistent[i]=PresetStorage["text."..i]
   end
   local ready,busy=false,false
   local domainId=nil
+  local storedDomain=persistent[13].String or ""
+  local apiKey=persistent[14].String or ""
+  local changingKeyUI=false
+  local selectingDomain=false
+  local reconnectDelay=5
+  local generation=0
   local function msg(s) C.Feedback.String=tostring(s) end
+  local function conn(s) C.ConnectionStatus.String=tostring(s) end
+  -- Q-SYS Timer objects are held globally to avoid garbage collection.
+  DirectorReconnectTimer=Timer.New()
+  DirectorRefreshTimer=Timer.New()
+  local connect, discover
+  local function scheduleReconnect(reason)
+    ready=false
+    DirectorRefreshTimer:Stop()
+    if apiKey=="" then conn("API key needed"); return end
+    conn("Offline: "..tostring(reason).." / retry in "..reconnectDelay.."s")
+    DirectorReconnectTimer:Stop()
+    DirectorReconnectTimer:Start(reconnectDelay)
+    reconnectDelay=math.min(reconnectDelay*2,60)
+  end
   local function setChoices(c,items)
     local names={}
     for _,item in ipairs(items) do names[#names+1]=item.label end
@@ -107,7 +129,7 @@ if Controls then
   end
   local function str(v) return type(v)=="string" and v or "" end
   local function request(query,vars,done)
-    local key=C.APIKey.String
+    local key=apiKey
     if key=="" then done(false,"API key required"); return end
     local payload={query=query}
     if vars then payload.variables=vars end
@@ -193,37 +215,148 @@ if Controls then
     if busy then msg("Operation busy"); return false end
     return true
   end
-  C.Connect.EventHandler=function()
-    if not guard() then return end
-    busy=true; resetDevices(); domains={}; domainId=nil; setChoices(C.Domain,{})
-    msg("Connecting...")
+  -- A reconnect always refreshes account/domain data before device discovery.
+  -- No preset is recalled automatically.
+  discover=function(id)
+    if busy then return end
+    if not id or id=="" then conn("Select a domain"); return end
+    local credential=apiKey
+    local version=generation
+    busy=true
+    resetDevices()
+    conn("Discovering devices...")
+    loadDevices(id,function(ok,list)
+      busy=false
+      if apiKey~=credential or generation~=version or storedDomain~=id then return end
+      if not ok then
+        scheduleReconnect(list)
+        return
+      end
+      domainId=id
+      updateDevices(list,false)
+      ready=true
+      reconnectDelay=5
+      conn("Ready / "..#devices.." devices / "..C.Domain.String)
+      msg(#devices.." devices discovered; presets can be recalled.")
+      DirectorReconnectTimer:Stop()
+      DirectorRefreshTimer:Stop()
+      DirectorRefreshTimer:Start(60)
+    end)
+  end
+  connect=function()
+    if busy or apiKey=="" then
+      if apiKey=="" then conn("Enter API key to connect") end
+      return
+    end
+    local credential=apiKey
+    local version=generation
+    busy=true
+    ready=false
+    resetDevices()
+    DirectorRefreshTimer:Stop()
+    conn("Connecting to Dante Director...")
     request("query { domains { id name } }",nil,function(ok,data)
       busy=false
-      if not ok then msg(data); return end
+      if apiKey~=credential or generation~=version then return end
+      if not ok then scheduleReconnect(data); return end
+      local oldId=storedDomain
+      domains={}
       for _,d in ipairs(data.domains or {}) do
         domains[#domains+1]={label=d.name.." ["..d.id.."]",value=d.id}
       end
-      setChoices(C.Domain,domains); msg("Connected. Select domain and refresh devices.")
+      selectingDomain=true
+      setChoices(C.Domain,domains)
+      local match=nil
+      for _,d in ipairs(domains) do
+        if d.value==oldId then match=d end
+      end
+      if not match and oldId=="" and #domains==1 then match=domains[1] end
+      if match then
+        C.Domain.String=match.label
+        storedDomain=match.value
+        persistent[13].String=storedDomain
+      end
+      selectingDomain=false
+      reconnectDelay=5
+      if match then
+        discover(match.value)
+      else
+        if oldId~="" then
+          conn("Saved domain unavailable; select another domain")
+        else
+          conn("Connected / select domain (then devices refresh automatically)")
+        end
+        msg(#domains.." domains available.")
+      end
     end)
   end
-  C.APIKey.EventHandler=function()
-    if busy then msg("Key changed during request; reconnect before routing") end
-    ready=false; domainId=nil; domains={}; setChoices(C.Domain,{})
-    resetDevices()
+  DirectorReconnectTimer.EventHandler=function()
+    DirectorReconnectTimer:Stop()
+    if not busy and apiKey~="" then connect() end
   end
-  C.Domain.EventHandler=function() resetDevices(); domainId=nil; msg("Refresh devices for selected domain") end
-  C.Discover.EventHandler=function()
-    if not guard() then return end
-    local id=selected(C.Domain,domains)
-    if not id then msg("Select a domain first"); return end
-    local key=C.APIKey.String
-    busy=true; resetDevices(); msg("Discovering...")
+  DirectorRefreshTimer.EventHandler=function()
+    if busy or not ready then return end
+    local id=domainId
+    local credential=apiKey
+    local version=generation
+    busy=true
     loadDevices(id,function(ok,list)
       busy=false
-      if not ok then msg(list); return end
-      if selected(C.Domain,domains)~=id or C.APIKey.String~=key then msg("Selection changed; refresh again"); return end
-      domainId=id; updateDevices(list,false); ready=true; msg(#devices.." devices discovered")
+      if apiKey~=credential or version~=generation or id~=domainId then return end
+      if not ok then scheduleReconnect(list); return end
+      updateDevices(list,true)
+      conn("Ready / "..#list.." devices / "..C.Domain.String)
     end)
+  end
+  C.Connect.EventHandler=function()
+    if busy then msg("Busy; retry when current request finishes"); return end
+    DirectorReconnectTimer:Stop()
+    connect()
+  end
+  C.APIKey.EventHandler=function(ctrl)
+    if changingKeyUI then return end
+    local value=ctrl.String or ""
+    if apiKey~="" and value==string.rep("*",#apiKey) then return end
+    generation=generation+1
+    apiKey=value
+    persistent[14].String=apiKey
+    changingKeyUI=true
+    if apiKey~="" then ctrl.String=string.rep("*",#apiKey) end
+    changingKeyUI=false
+    ready=false; domainId=nil; domains={}
+    resetDevices(); setChoices(C.Domain,{})
+    DirectorReconnectTimer:Stop()
+    DirectorRefreshTimer:Stop()
+    if apiKey=="" then
+      conn("API key cleared; enter a new key")
+    elseif not busy then
+      Timer.CallAfter(function() connect() end,0.2)
+    else
+      conn("Key changed; reconnect when current request finishes")
+    end
+  end
+  C.Domain.EventHandler=function()
+    if selectingDomain then return end
+    local id=selected(C.Domain,domains)
+    if not id then conn("Select a valid domain"); return end
+    storedDomain=id
+    persistent[13].String=id
+    generation=generation+1
+    domainId=nil
+    resetDevices()
+    DirectorRefreshTimer:Stop()
+    if busy then conn("Domain selected; click Refresh when idle"); return end
+    discover(id)
+  end
+  C.Discover.EventHandler=function()
+    if busy then msg("Busy; retry after current request"); return end
+    local id=selected(C.Domain,domains)
+    if not id then msg("Select a domain first"); return end
+    storedDomain=id
+    persistent[13].String=id
+    generation=generation+1
+    DirectorReconnectTimer:Stop()
+    discover(id)
   end
   C.TXDevice.EventHandler=function()
     tx=channels(selected(C.TXDevice,txDevices),"txChannels"); setChoices(C.TXChannel,tx)
@@ -248,7 +381,7 @@ if Controls then
       if done then done(false,"Domain not ready or preset empty") end
       return
     end
-    local id,key=domainId,C.APIKey.String
+    local id,key=domainId,apiKey
     local groups,order={},{}
     for _,r in ipairs(list) do
       if r.domainId~=id or not findRX(findDevice(r.deviceId,devices),r.rxChannelIndex) then
@@ -273,7 +406,7 @@ if Controls then
       groups[r.deviceId][#groups[r.deviceId]+1]={rxChannelIndex=r.rxChannelIndex,subscribedDevice=r.subscribedDevice,subscribedChannel=r.subscribedChannel}
     end
     busy=true; local failures=0
-    local function valid() return C.APIKey.String==key and domainId==id and selected(C.Domain,domains)==id end
+    local function valid() return apiKey==key and domainId==id and selected(C.Domain,domains)==id end
     local function finish()
       msg("Submitted; verifying receiver status...")
       Timer.CallAfter(function()
@@ -476,5 +609,21 @@ if Controls then
       if type(r)=="table" and type(r.domainId)=="string" and type(r.deviceId)=="string" and type(r.receiver)=="string" and type(r.rxChannelIndex)=="number" and type(r.subscribedDevice)=="string" and type(r.subscribedChannel)=="string" then routes[#routes+1]=r end
     end
   end
-  refreshRoutes(); msg("Enter API key and Connect. No routing is applied automatically.")
+  -- Upgrade migration: older plugin instances stored the API key directly in the
+  -- editable plugin control. Copy it once to embedded storage, then mask display.
+  if apiKey=="" and C.APIKey.String~="" and not C.APIKey.String:match("^%*+$") then
+    apiKey=C.APIKey.String
+    persistent[14].String=apiKey
+  end
+  changingKeyUI=true
+  C.APIKey.String=apiKey~="" and string.rep("*",#apiKey) or ""
+  changingKeyUI=false
+  refreshRoutes()
+  msg("Presets loaded. Startup reconnect will never recall a preset automatically.")
+  if apiKey~="" then
+    conn("Starting automatic connection...")
+    Timer.CallAfter(function() connect() end,0.5)
+  else
+    conn("API key needed for automatic connection")
+  end
 end
