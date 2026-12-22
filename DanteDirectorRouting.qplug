@@ -2,9 +2,9 @@
 -- Based on Patrick Gilligan's DanteDirectorAPI-Qsys (MIT; see repository LICENSE).
 PluginInfo = {
   Name = "Dante~Director Routing Lab",
-  Version = "0.1.0.0", BuildVersion = "0.1.0.0",
+  Version = "0.2.0.0", BuildVersion = "0.2.0.0",
   Id = "aa8a1d49-c2ec-471c-a1c7-1b9a5662f1ab",
-  Author = "Community", Description = "Dante Director routing and selective presets"
+  Author = "Community", Description = "Dante Director routing and six-slot selective preset storage"
 }
 function GetColor() return {31,95,110} end
 function GetPrettyName() return "Dante Director Routing Lab" end
@@ -16,6 +16,14 @@ function GetControls()
   end
   for _, n in ipairs({"Connect","Discover","Subscribe","Unsubscribe","AddRoute","AddClear","RemoveRoute","Recall"}) do
     c[#c+1]={Name=n,ControlType="Button",ButtonType="Trigger",Count=1,UserPin=n=="Recall",PinStyle="Input"}
+  end
+  -- Each slot has a persistent name/payload control, two buttons and an output status.
+  for i=1,6 do
+    c[#c+1]={Name="Slot"..i.."Name",ControlType="Text",Count=1,UserPin=false}
+    c[#c+1]={Name="Slot"..i.."Data",ControlType="Text",Count=1,UserPin=false}
+    c[#c+1]={Name="Slot"..i.."Store",ControlType="Button",ButtonType="Trigger",Count=1,UserPin=true,PinStyle="Input"}
+    c[#c+1]={Name="Slot"..i.."Recall",ControlType="Button",ButtonType="Trigger",Count=1,UserPin=true,PinStyle="Input"}
+    c[#c+1]={Name="Slot"..i.."Status",ControlType="Text",Count=1,UserPin=true,PinStyle="Output"}
   end
   return c
 end
@@ -31,7 +39,7 @@ function GetControlLayout()
   local function button(n,t,x,y,w)
     l[n]={PrettyName=n,Style="Button",ButtonStyle="Trigger",Legend=t,Position={x,y},Size={w,32}}
   end
-  label("DIRECTOR ROUTING LAB   /   v0.1",16,8,610)
+  label("DIRECTOR ROUTING LAB   /   v0.2",16,8,610)
   field("APIKey","API key (private design only)",16,34,430)
   button("Connect","Connect",460,56,144)
   field("Domain","Domain / site",16,94,430,"ComboBox")
@@ -50,7 +58,15 @@ function GetControlLayout()
   field("RouteList","Stored routes (select to remove)",16,502,588,"ComboBox")
   button("Recall","Recall preset",16,564,588)
   field("Feedback","Operation feedback",16,612,588)
-  -- PresetRoutes is intentionally not in layout: persistent design control holding JSON.
+  -- PresetRoutes and SlotNData hold JSON and deliberately have no visible controls.
+  label("SIX PRESET SLOTS  /  Edit working routes above, then STORE to a slot",16,672,600)
+  for i=1,6 do
+    local y=697+(i-1)*76
+    field("Slot"..i.."Name","Slot "..i.." name",16,y,255)
+    button("Slot"..i.."Store","Store / Update",283,y+22,148)
+    button("Slot"..i.."Recall","Recall "..i,444,y+22,160)
+    l["Slot"..i.."Status"]={PrettyName="Slot "..i.." status",Style="Text",Position={16,y+51},Size={588,22}}
+  end
   return l,g
 end
 
@@ -59,6 +75,7 @@ if Controls then
   local C=Controls
   local domains,devices,tx,rx={},{},{},{}
   local routes={}
+  local slots={}
   local ready,busy=false,false
   local domainId=nil
   local function msg(s) C.Feedback.String=tostring(s) end
@@ -206,14 +223,20 @@ if Controls then
     return {domainId=domainId,deviceId=rd.id,receiver=rd.name,rxChannelIndex=rc.index,
       subscribedDevice=clear and "" or td.name,subscribedChannel=clear and "" or tc.name}
   end
-  local function apply(list)
-    if not guard() then return end
-    if not ready or not domainId or domainId~=selected(C.Domain,domains) or #list==0 then msg("Refresh devices / add routes first"); return end
+  local function apply(list,done)
+    if not guard() then if done then done(false,"Busy") end; return end
+    if not ready or not domainId or domainId~=selected(C.Domain,domains) or #list==0 then
+      msg("Refresh devices / add routes first")
+      if done then done(false,"Domain not ready or preset empty") end
+      return
+    end
     local id,key=domainId,C.APIKey.String
     local groups,order={},{}
     for _,r in ipairs(list) do
       if r.domainId~=id or not findRX(findDevice(r.deviceId,devices),r.rxChannelIndex) then
-        msg("Preset contains an unavailable receiver or another domain"); return
+        msg("Preset contains an unavailable receiver or another domain")
+        if done then done(false,"Receiver unavailable / wrong domain") end
+        return
       end
       if r.subscribedDevice~="" then
         local found=false
@@ -222,7 +245,11 @@ if Controls then
             for _,ch in ipairs(d.txChannels or {}) do if ch.name==r.subscribedChannel then found=true end end
           end
         end
-        if not found then msg("Transmitter not found; refresh and check preset"); return end
+        if not found then
+          msg("Transmitter not found; refresh and check preset")
+          if done then done(false,"Transmitter unavailable") end
+          return
+        end
       end
       if not groups[r.deviceId] then groups[r.deviceId]={}; order[#order+1]=r.deviceId end
       groups[r.deviceId][#groups[r.deviceId]+1]={rxChannelIndex=r.rxChannelIndex,subscribedDevice=r.subscribedDevice,subscribedChannel=r.subscribedChannel}
@@ -232,10 +259,15 @@ if Controls then
     local function finish()
       msg("Submitted; verifying receiver status...")
       Timer.CallAfter(function()
-        if not valid() then busy=false; msg("Selection changed; refresh routing"); return end
+        if not valid() then busy=false; msg("Selection changed; refresh routing"); if done then done(false,"Selection changed") end; return end
         loadDevices(id,function(ok,data)
           busy=false
-          if not ok or not valid() then msg("Verification unavailable: "..(ok and "selection changed" or data)); return end
+          if not ok or not valid() then
+            local reason=ok and "Selection changed" or tostring(data)
+            msg("Verification unavailable: "..reason)
+            if done then done(false,reason) end
+            return
+          end
           updateDevices(data,true)
           local matches,active=0,0
           for _,r in ipairs(list) do
@@ -245,12 +277,14 @@ if Controls then
               if (r.subscribedDevice=="" and ch.status=="NONE") or ch.status=="DYNAMIC" or ch.status=="STATIC" or ch.status=="SUBSCRIBE_SELF" then active=active+1 end
             end
           end
-          msg(string.format("%d/%d match; %d settled; %d failed requests. Refresh for later status.",matches,#list,active,failures))
+          local report=string.format("%d/%d match; %d settled; %d failed requests. Refresh for later status.",matches,#list,active,failures)
+          msg(report)
+          if done then done(matches==#list and failures==0,report) end
         end)
       end,2)
     end
     local function send(i)
-      if not valid() then busy=false; msg("Selection changed; remaining writes aborted"); return end
+      if not valid() then busy=false; msg("Selection changed; remaining writes aborted"); if done then done(false,"Selection changed") end; return end
       local dev=order[i]
       if not dev then finish(); return end
       request(mutation,{input={deviceId=dev,subscriptions=groups[dev]}},function(ok,data)
@@ -287,6 +321,66 @@ if Controls then
   end
   C.PresetName.EventHandler=refreshRoutes
   C.Recall.EventHandler=function() apply(routes) end
+  -- Six independent, named selective presets. Save is an explicit action;
+  -- recall does not modify the working editor or any unspecified RX channels.
+  local function decodeSlot(value)
+    if type(value)~="string" or value=="" then return {} end
+    local ok,decoded=pcall(json.decode,value)
+    if not ok or type(decoded)~="table" then return nil end
+    if #decoded>512 then return nil end
+    local checked={}
+    for _,r in ipairs(decoded) do
+      if type(r)~="table" or type(r.domainId)~="string"
+        or type(r.deviceId)~="string" or type(r.receiver)~="string"
+        or type(r.rxChannelIndex)~="number" or r.rxChannelIndex<1
+        or r.rxChannelIndex%1~=0
+        or type(r.subscribedDevice)~="string" or type(r.subscribedChannel)~="string"
+        or ((r.subscribedDevice=="") ~= (r.subscribedChannel=="")) then return nil end
+      checked[#checked+1]=r
+    end
+    return checked
+  end
+  local function status(i,text)
+    C["Slot"..i.."Status"].String=tostring(text)
+  end
+  local function saveSlot(i)
+    if not guard() then return end
+    if #routes==0 then status(i,"Nothing to store: add routes first"); return end
+    if #routes>512 then status(i,"Maximum 512 routes per slot"); return end
+    local n=C["Slot"..i.."Name"].String
+    if not n or n=="" then
+      n="Preset "..i
+      C["Slot"..i.."Name"].String=n
+    end
+    local data=json.encode(routes)
+    C["Slot"..i.."Data"].String=data
+    slots[i]=decodeSlot(data)
+    status(i,"Stored "..#routes.." routes: "..n.." (save the Q-SYS design)")
+  end
+  local function recallSlot(i)
+    local list=slots[i]
+    if not list or #list==0 then status(i,"Slot empty"); return end
+    if busy then status(i,"Busy; try again"); return end
+    -- Do not allow duplicate RX channel assignments in a recalled preset.
+    local unique={}
+    for _,r in ipairs(list) do
+      local key=r.domainId.."|"..r.deviceId.."|"..tostring(r.rxChannelIndex)
+      if unique[key] then status(i,"Duplicate receiver assignment"); return end
+      unique[key]=true
+    end
+    status(i,"Applying "..#list.." routes...")
+    apply(list,function(ok,report)
+      status(i,(ok and "Verified: " or "Check: ")..tostring(report))
+    end)
+  end
+  for i=1,6 do
+    local index=i
+    local n="Slot"..i
+    slots[i]=decodeSlot(C[n.."Data"].String)
+    status(i,slots[i] and (#slots[i].." routes stored") or "Invalid stored JSON")
+    C[n.."Store"].EventHandler=function() saveSlot(index) end
+    C[n.."Recall"].EventHandler=function() recallSlot(index) end
+  end
   local ok,stored=pcall(json.decode,C.PresetRoutes.String or "")
   if ok and type(stored)=="table" then
     for _,r in ipairs(stored) do
