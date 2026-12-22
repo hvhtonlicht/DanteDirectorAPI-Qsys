@@ -1,6 +1,6 @@
-# Dante Director Routing Lab v0.3 — editor and reverse presets
+# Dante Director Routing Lab v0.3.1 — manual editor clearing and reverse presets
 
-Experimental plugin: [DanteDirectorRouting.qplug](./DanteDirectorRouting.qplug) on the **development** branch. The `main` branch and original `.quc` are unchanged. v0.3 has not yet been runtime-tested in Q-SYS Designer.
+Experimental plugin: [DanteDirectorRouting.qplug](./DanteDirectorRouting.qplug) on the **development** branch. The `main` branch and original `.quc` are unchanged. v0.3.1 has not yet been runtime-tested in Q-SYS Designer.
 
 ## Editing presets
 
@@ -8,7 +8,7 @@ Experimental plugin: [DanteDirectorRouting.qplug](./DanteDirectorRouting.qplug) 
 2. Select TX/RX devices/channels. **Add subscription** appends or replaces the assignment for that RX channel in the working list. **Add unsubscribe** adds an explicit clear instruction.
 3. **Remove #** removes a selected working route. Choose the entry in the dropdown and check the number field, or enter its index manually. The number field was added because selection-to-removal was unreliable in v0.2.
 4. **Clear editor** clears the complete working list without changing stored slots or live Dante routing.
-5. Give a slot a name and click its **Store / Update** button. It overwrites that slot's content, then **automatically clears the working list**, preventing routes unintentionally carrying into a new preset.
+5. Give a slot a name and click its **Store / Update** button. It overwrites that slot's content but **keeps the working list intact**, allowing it to be stored in another slot or used as a basis for a reverse preset. Click **Clear editor** explicitly when starting a new unrelated preset.
 6. **Recall** submits the corresponding stored routes. Only listed receiver channels are affected. Save the Q-SYS design after storing or editing names; persistence through emulation restarts still needs testing.
 
 ## Reverse preset workflow
@@ -28,8 +28,8 @@ Click **Reverse** next to slot 1. This **does not route anything immediately**: 
 ## Test sequence
 
 1. Confirm v0.3 plugin loads and still connects.
-2. Build two routes and store to slot 1. Verify the working list becomes empty.
-3. Build a different route and store to slot 2. Verify it contains *only* its own route.
+2. Build two routes and store to slot 1. Verify the working list remains unchanged.
+3. Click **Clear editor**, then build a different route and store to slot 2. Verify it contains *only* its own route.
 4. Build two routes; remove one via dropdown or numeric index; verify remaining route.
 5. Click Reverse next to slot 1. Verify two CLEAR instructions appear in the editor; store to slot 3.
 6. Recall slots 1 and 3 using non-critical Dante channels and verify in Dante Controller.
