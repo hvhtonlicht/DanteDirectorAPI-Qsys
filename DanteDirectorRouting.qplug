@@ -2,13 +2,23 @@
 -- Based on Patrick Gilligan's DanteDirectorAPI-Qsys (MIT; see repository LICENSE).
 PluginInfo = {
   Name = "Dante~Director Routing Lab",
-  Version = "0.3.0.0", BuildVersion = "0.3.0.0",
+  Version = "0.4.0.0", BuildVersion = "0.4.0.0",
   Id = "aa8a1d49-c2ec-471c-a1c7-1b9a5662f1ab",
-  Author = "Community", Description = "Dante Director routing, six-slot presets and reverse routing editor"
+  Author = "Community", Description = "Dante Director routing with six persistent preset slots"
 }
 function GetColor() return {31,95,110} end
 function GetPrettyName() return "Dante Director Routing Lab" end
 function GetProperties() return {} end
+-- Use embedded Text Edit controls to retain preset names and payloads in the
+-- Q-SYS design state (rather than runtime Lua tables or hidden display controls).
+-- Storage 1-6: slot names; 7-12: corresponding JSON routing lists.
+function GetComponents(props)
+  return {{
+    Name = "PresetStorage",
+    Type = "custom_controls",
+    Properties = { type_1 = 13, count_1 = 12 }
+  }}
+end
 function GetControls()
   local c = {}
   for _, n in ipairs({"APIKey","Domain","TXDevice","TXChannel","RXDevice","RXChannel","Feedback","Current","PresetName","PresetRoutes","RouteList","RouteToRemove"}) do
@@ -40,7 +50,7 @@ function GetControlLayout()
   local function button(n,t,x,y,w)
     l[n]={PrettyName=n,Style="Button",ButtonStyle="Trigger",Legend=t,Position={x,y},Size={w,32}}
   end
-  label("DIRECTOR ROUTING LAB   /   v0.3",16,8,610)
+  label("DIRECTOR ROUTING LAB   /   v0.4",16,8,610)
   field("APIKey","API key (private design only)",16,34,430)
   button("Connect","Connect",460,56,144)
   field("Domain","Domain / site",16,94,430,"ComboBox")
@@ -80,6 +90,10 @@ if Controls then
   local domains,devices,tx,rx={},{},{},{}
   local routes={}
   local slots={}
+  local persistent = {}
+  for i=1,12 do
+    persistent[i]=PresetStorage["text."..i]
+  end
   local ready,busy=false,false
   local domainId=nil
   local function msg(s) C.Feedback.String=tostring(s) end
@@ -384,6 +398,8 @@ if Controls then
     end
     local data=json.encode(routes)
     C["Slot"..i.."Data"].String=data
+    persistent[i+6].String=data
+    persistent[i].String=n
     slots[i]=decodeSlot(data)
     local count=#routes
     clearWorking()
@@ -429,8 +445,27 @@ if Controls then
   for i=1,6 do
     local index=i
     local n="Slot"..i
-    slots[i]=decodeSlot(C[n.."Data"].String)
-    status(i,slots[i] and (#slots[i].." routes stored") or "Invalid stored JSON")
+    local savedName=persistent[i].String or ""
+    local savedData=persistent[i+6].String or ""
+    -- Migrate existing design control values if they are available at first run.
+    if savedName=="" and C[n.."Name"].String~="" then
+      savedName=C[n.."Name"].String
+      persistent[i].String=savedName
+    end
+    if savedData=="" and C[n.."Data"].String~="" then
+      local old=decodeSlot(C[n.."Data"].String)
+      if old and #old>0 then
+        savedData=C[n.."Data"].String
+        persistent[i+6].String=savedData
+      end
+    end
+    C[n.."Name"].String=savedName
+    C[n.."Data"].String=savedData
+    slots[i]=decodeSlot(savedData)
+    status(i,slots[i] and (#slots[i].." routes stored; save the design") or "Invalid stored JSON")
+    C[n.."Name"].EventHandler=function(ctrl)
+      persistent[index].String=ctrl.String
+    end
     C[n.."Store"].EventHandler=function() saveSlot(index) end
     C[n.."Recall"].EventHandler=function() recallSlot(index) end
     C[n.."Reverse"].EventHandler=function() reverseSlot(index) end
