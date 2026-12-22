@@ -2,19 +2,19 @@
 -- Based on Patrick Gilligan's DanteDirectorAPI-Qsys (MIT; see repository LICENSE).
 PluginInfo = {
   Name = "Dante~Director Routing Lab",
-  Version = "0.2.0.0", BuildVersion = "0.2.0.0",
+  Version = "0.3.0.0", BuildVersion = "0.3.0.0",
   Id = "aa8a1d49-c2ec-471c-a1c7-1b9a5662f1ab",
-  Author = "Community", Description = "Dante Director routing and six-slot selective preset storage"
+  Author = "Community", Description = "Dante Director routing, six-slot presets and reverse routing editor"
 }
 function GetColor() return {31,95,110} end
 function GetPrettyName() return "Dante Director Routing Lab" end
 function GetProperties() return {} end
 function GetControls()
   local c = {}
-  for _, n in ipairs({"APIKey","Domain","TXDevice","TXChannel","RXDevice","RXChannel","Feedback","Current","PresetName","PresetRoutes","RouteList"}) do
+  for _, n in ipairs({"APIKey","Domain","TXDevice","TXChannel","RXDevice","RXChannel","Feedback","Current","PresetName","PresetRoutes","RouteList","RouteToRemove"}) do
     c[#c+1]={Name=n,ControlType="Text",Count=1,UserPin=false}
   end
-  for _, n in ipairs({"Connect","Discover","Subscribe","Unsubscribe","AddRoute","AddClear","RemoveRoute","Recall"}) do
+  for _, n in ipairs({"Connect","Discover","Subscribe","Unsubscribe","AddRoute","AddClear","RemoveRoute","ClearWorking","Recall"}) do
     c[#c+1]={Name=n,ControlType="Button",ButtonType="Trigger",Count=1,UserPin=n=="Recall",PinStyle="Input"}
   end
   -- Each slot has a persistent name/payload control, two buttons and an output status.
@@ -23,6 +23,7 @@ function GetControls()
     c[#c+1]={Name="Slot"..i.."Data",ControlType="Text",Count=1,UserPin=false}
     c[#c+1]={Name="Slot"..i.."Store",ControlType="Button",ButtonType="Trigger",Count=1,UserPin=true,PinStyle="Input"}
     c[#c+1]={Name="Slot"..i.."Recall",ControlType="Button",ButtonType="Trigger",Count=1,UserPin=true,PinStyle="Input"}
+    c[#c+1]={Name="Slot"..i.."Reverse",ControlType="Button",ButtonType="Trigger",Count=1,UserPin=false}
     c[#c+1]={Name="Slot"..i.."Status",ControlType="Text",Count=1,UserPin=true,PinStyle="Output"}
   end
   return c
@@ -39,7 +40,7 @@ function GetControlLayout()
   local function button(n,t,x,y,w)
     l[n]={PrettyName=n,Style="Button",ButtonStyle="Trigger",Legend=t,Position={x,y},Size={w,32}}
   end
-  label("DIRECTOR ROUTING LAB   /   v0.2",16,8,610)
+  label("DIRECTOR ROUTING LAB   /   v0.3",16,8,610)
   field("APIKey","API key (private design only)",16,34,430)
   button("Connect","Connect",460,56,144)
   field("Domain","Domain / site",16,94,430,"ComboBox")
@@ -54,17 +55,20 @@ function GetControlLayout()
   field("PresetName","Selective preset name",16,398,588)
   button("AddRoute","Add subscription",16,458,188)
   button("AddClear","Add unsubscribe",216,458,188)
-  button("RemoveRoute","Remove selected",416,458,188)
-  field("RouteList","Stored routes (select to remove)",16,502,588,"ComboBox")
-  button("Recall","Recall preset",16,564,588)
+  field("RouteList","Working routes (select an entry)",16,502,440,"ComboBox")
+  field("RouteToRemove","Remove route # (auto-filled, or type index)",469,502,135)
+  button("RemoveRoute","Remove #",416,458,90)
+  button("ClearWorking","Clear editor",510,458,94)
+  button("Recall","Apply working list",16,564,588)
   field("Feedback","Operation feedback",16,612,588)
   -- PresetRoutes and SlotNData hold JSON and deliberately have no visible controls.
-  label("SIX PRESET SLOTS  /  Edit working routes above, then STORE to a slot",16,672,600)
+  label("SIX PRESET SLOTS / STORE clears editor; REVERSE builds a new clear-only list",16,672,600)
   for i=1,6 do
     local y=697+(i-1)*76
     field("Slot"..i.."Name","Slot "..i.." name",16,y,255)
-    button("Slot"..i.."Store","Store / Update",283,y+22,148)
-    button("Slot"..i.."Recall","Recall "..i,444,y+22,160)
+    button("Slot"..i.."Store","Store / Update",283,y+22,98)
+    button("Slot"..i.."Recall","Recall "..i,391,y+22,98)
+    button("Slot"..i.."Reverse","Reverse",499,y+22,105)
     l["Slot"..i.."Status"]={PrettyName="Slot "..i.." status",Style="Text",Position={16,y+51},Size={588,22}}
   end
   return l,g
@@ -299,6 +303,7 @@ if Controls then
     local labels={}
     for i,r in ipairs(routes) do labels[i]=i..": "..(r.subscribedDevice=="" and "CLEAR" or r.subscribedChannel.." @ "..r.subscribedDevice).." -> "..r.receiver..":"..r.rxChannelIndex end
     C.RouteList.Choices=labels; C.RouteList.String=""
+    C.RouteToRemove.String=""
     C.PresetRoutes.String=json.encode(routes)
     C.Recall.Legend=C.PresetName.String~="" and ("Recall: "..C.PresetName.String) or "Recall preset"
   end
@@ -314,10 +319,35 @@ if Controls then
   C.Unsubscribe.EventHandler=function() if guard() then local r=route(true); if r then apply({r}) end end end
   C.AddRoute.EventHandler=function() add(false) end
   C.AddClear.EventHandler=function() add(true) end
+  C.RouteList.EventHandler=function()
+    -- Q-SYS ComboBox control provides text or numeric index depending on context.
+    local text=C.RouteList.String or ""
+    local index=tonumber(text:match("^(%d+):"))
+    if not index then
+      local v=C.RouteList.Value
+      if type(v)=="number" and v>=1 and v<=#routes then index=v end
+    end
+    if index and routes[index] then C.RouteToRemove.String=tostring(index) end
+  end
   C.RemoveRoute.EventHandler=function()
     if not guard() then return end
-    local i=tonumber(C.RouteList.String:match("^(%d+):"))
-    if i and routes[i] then table.remove(routes,i); refreshRoutes(); msg("Route removed") end
+    local i=tonumber(C.RouteToRemove.String)
+    if not i or i%1~=0 or not routes[i] then
+      msg("Select a working route, or enter its number to remove")
+      return
+    end
+    table.remove(routes,i)
+    refreshRoutes()
+    msg("Removed route "..i.."; "..#routes.." remain in editor")
+  end
+  local function clearWorking()
+    routes={}
+    refreshRoutes()
+  end
+  C.ClearWorking.EventHandler=function()
+    if not guard() then return end
+    clearWorking()
+    msg("Working list cleared; stored preset slots unchanged")
   end
   C.PresetName.EventHandler=refreshRoutes
   C.Recall.EventHandler=function() apply(routes) end
@@ -355,7 +385,30 @@ if Controls then
     local data=json.encode(routes)
     C["Slot"..i.."Data"].String=data
     slots[i]=decodeSlot(data)
-    status(i,"Stored "..#routes.." routes: "..n.." (save the Q-SYS design)")
+    local count=#routes
+    clearWorking()
+    status(i,"Stored "..count.." routes: "..n.." (save the Q-SYS design)")
+    msg("Slot "..i.." saved; working list cleared for next preset")
+  end
+  local function reverseSlot(i)
+    if not guard() then return end
+    local list=slots[i]
+    if not list or #list==0 then status(i,"No routes to reverse"); return end
+    local undone={}
+    for _,r in ipairs(list) do
+      -- A previous CLEAR has no known original TX, so it cannot be reversed.
+      if r.subscribedDevice~="" and r.subscribedChannel~="" then
+        undone[#undone+1]={
+          domainId=r.domainId,deviceId=r.deviceId,receiver=r.receiver,
+          rxChannelIndex=r.rxChannelIndex,subscribedDevice="",subscribedChannel=""
+        }
+      end
+    end
+    if #undone==0 then status(i,"No subscribe instructions to reverse"); return end
+    routes=undone
+    refreshRoutes()
+    status(i,"Built "..#undone.." unsubscribe routes in editor. Store into ANOTHER slot.")
+    msg("Reverse of slot "..i.." is in the editor; not applied. Store to another slot.")
   end
   local function recallSlot(i)
     local list=slots[i]
@@ -380,6 +433,7 @@ if Controls then
     status(i,slots[i] and (#slots[i].." routes stored") or "Invalid stored JSON")
     C[n.."Store"].EventHandler=function() saveSlot(index) end
     C[n.."Recall"].EventHandler=function() recallSlot(index) end
+    C[n.."Reverse"].EventHandler=function() reverseSlot(index) end
   end
   local ok,stored=pcall(json.decode,C.PresetRoutes.String or "")
   if ok and type(stored)=="table" then
